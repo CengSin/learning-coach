@@ -9,8 +9,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from common import current_time, parse_time, project_path, read_json
-from depth import validate_depth_plan
+from common import UNIT_KINDS, current_time, parse_time, project_path, read_json
+from depth import number, present, validate_depth_plan
 from knowledge import accuracy_report, validate_knowledge
 from render import render_outputs
 from session_clock import elapsed, validate_closing_windows
@@ -59,6 +59,68 @@ def unique(items, key, label, errors):
         seen.add(item.get(key))
 
 
+def validate_day_units(day, new_targets):
+    units = day["units"]
+    day_label = "每日简纲学习单元 " + day["date"]
+    if not isinstance(units, list) or not units:
+        return [day_label + "须为非空列表"]
+    errors = []
+    total = 0
+    for index, unit in enumerate(units, 1):
+        label = f"{day_label} 第 {index} 项"
+        if not isinstance(unit, dict):
+            errors.append(label + "须为对象")
+            continue
+        kind = unit.get("kind")
+        if not isinstance(kind, str) or kind not in UNIT_KINDS:
+            errors.append(label + "类别无效")
+        fields = ("title", "goal") if kind == "reserve" else ("title", "goal", "stop_when")
+        for field in fields:
+            if not present(unit.get(field)):
+                errors.append(label + "缺少 " + field)
+        for field in ("source", "knowledge_id", "topic_id"):
+            if field in unit and not present(unit[field]):
+                errors.append(label + "的 " + field + " 无效")
+        minutes = unit.get("minutes")
+        if not number(minutes, positive=True):
+            errors.append(label + "分钟须为有限正数")
+        else:
+            total += minutes
+        if kind == "new":
+            knowledge_id = unit.get("knowledge_id")
+            if not present(knowledge_id):
+                errors.append(label + "缺少新授目标 knowledge_id")
+            else:
+                previous = new_targets.setdefault(knowledge_id, label)
+                if previous != label:
+                    errors.append(f"新授目标重复：{knowledge_id}（{previous}与{label}）")
+    if number(day.get("minutes")) and not math.isclose(total, day["minutes"], rel_tol=0, abs_tol=1e-9):
+        errors.append(f"{day_label}的估时合计 {total:g} 分钟，须等于当日预算 {day['minutes']:g} 分钟")
+    return errors
+
+
+def planned_coverage_warnings(course, progress, today):
+    covered = {}
+    for entry in progress.get("knowledge", []):
+        dates = [event["date"] for event in entry.get("evidence_history", []) if present(event.get("date"))
+                 and (event.get("dimension") == "讲解" or event.get("status") in ("独立正确", "隔日正确", "迁移正确"))]
+        if dates:
+            covered[entry["id"]] = min(dates)
+    warnings = []
+    for day in course.get("daily_plan", []):
+        units = day.get("units")
+        day_date = day.get("date")
+        if not isinstance(units, list) or not present(day_date) or day_date < today.isoformat():
+            continue
+        for unit in units:
+            if not isinstance(unit, dict) or unit.get("kind") != "new" or not present(unit.get("knowledge_id")):
+                continue
+            covered_on = covered.get(unit["knowledge_id"])
+            if covered_on and covered_on < day_date:
+                warnings.append(f"[PLANNED_NEW_COVERED] {day_date} 新授 {unit['knowledge_id']} 已有 {covered_on} 的课堂证据，请确认是否提前完成并更新后续安排")
+    return warnings
+
+
 def validate_course_plan(course):
     errors = []
     planning = course.get("planning", {})
@@ -92,6 +154,7 @@ def validate_course_plan(course):
     module_ids = {item.get("id") for item in course.get("modules", [])}
     planned_days = course.get("daily_plan", [])
     seen = set()
+    new_targets = {}
     for item in planned_days:
         try:
             day = date.fromisoformat(item["date"])
@@ -110,6 +173,8 @@ def validate_course_plan(course):
             errors.append("每日简纲模块不存在：" + day.isoformat())
         if not item.get("focus") or not item.get("outcome"):
             errors.append("每日简纲缺少主线或成果：" + day.isoformat())
+        if "units" in item:
+            errors.extend(validate_day_units(item, new_targets))
     if deadline >= effective:
         required = (deadline - effective).days + 1
         if len(seen) != required or effective not in seen or deadline not in seen:
@@ -170,6 +235,7 @@ def validate(root, check_generated=True, *, strict_materials=False, quick=False)
         errors.extend(validate_depth_plan(course, progress))
         today = current_time(course.get("timezone", "UTC")).date()
         warnings.extend(schedule_warnings(course, progress, today))
+        warnings.extend(planned_coverage_warnings(course, progress, today))
         policy = course["time_policy"]
         if policy.get("end_mode", "windows") not in ("windows", "deadline"):
             errors.append("无效课程结束模式")

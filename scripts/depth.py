@@ -277,12 +277,20 @@ def validate_depth_plan(course, progress):
     for group_id, total in group_totals.items():
         if number(groups[group_id].get("minutes"), positive=True) and total > groups[group_id]["minutes"]:
             errors.append("子主题合计超过父级预算：" + group_id)
-    # Validate optional topic_ids on daily_plan entries
     for day_item in course.get("daily_plan", []):
-        if isinstance(day_item, dict) and "topic_ids" in day_item:
+        if not isinstance(day_item, dict):
+            continue
+        if "topic_ids" in day_item:
             day_topics = day_item["topic_ids"]
             if not isinstance(day_topics, list) or any(not isinstance(tid, str) or tid not in topics for tid in day_topics):
                 errors.append("每日简纲 topic_ids 包含无效主题：" + str(day_item.get("date", "未知日期")))
+        units = day_item.get("units")
+        if isinstance(units, list) and any(
+            isinstance(unit, dict) and "topic_id" in unit
+            and (not present(unit["topic_id"]) or unit["topic_id"] not in topics)
+            for unit in units
+        ):
+            errors.append("每日简纲学习单元包含未知深度主题：" + str(day_item.get("date", "未知日期")))
     if errors:
         return errors
     if not isinstance(plan, dict):

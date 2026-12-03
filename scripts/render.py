@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from common import current_time, duration, parse_time, project_path, read_json, write_json, write_text
+from common import UNIT_KINDS, current_time, duration, parse_time, project_path, read_json, write_json, write_text
 from depth import depth_markdown
 from knowledge import HISTORY_NOTICE, evidence_label, knowledge_view, mastery_basis, migrate_knowledge, pending_facts
 from session_clock import elapsed, timer_markdown
@@ -83,6 +83,20 @@ def current_plan(course, progress, today):
 
 def items(values):
     return "<ul>" + "".join(f"<li>{esc(value)}</li>" for value in values) + "</ul>"
+
+
+def plan_focus_html(day):
+    focus = esc(day.get("focus", "待细化"))
+    if not day.get("units"):
+        return focus
+    details = []
+    for unit in day["units"]:
+        label = f"{unit['minutes']:g} 分钟 · {UNIT_KINDS[unit['kind']]} · {unit['title']}"
+        description = unit["goal"]
+        if unit.get("stop_when"):
+            description += " " + unit["stop_when"] + " 达成后接续。"
+        details.append(f"<li><strong>{esc(label)}</strong> {esc(description)}</li>")
+    return focus + '<details><summary>分段安排</summary><ul>' + "".join(details) + '</ul></details>'
 
 
 def review_schedule(course, progress):
@@ -209,8 +223,14 @@ def context_markdown(course, progress, session, root, questions=None):
 def outline_markdown(course, progress):
     session = progress["next_session"]
     today = current_time(course["timezone"]).date()
-    next_day = next((item for item in sorted(course.get("daily_plan", []), key=lambda item: item["date"]) if item["date"] >= today.isoformat() and item.get("minutes", 0) > 0), None)
-    lines = ["# 下次学习小纲", "", "由 data/progress.json 的 next_session 生成。以下是计划，尚未上课、未开始计时。", "",
+    planned_date = session.get("planned_date")
+    days = sorted((item for item in course.get("daily_plan", []) if item.get("minutes", 0) > 0),
+                  key=lambda item: item["date"])
+    if planned_date:
+        next_day = next((item for item in days if item["date"] == planned_date), None)
+    else:
+        next_day = next((item for item in days if item["date"] >= today.isoformat()), None)
+    lines = ["# 下次学习小纲", "", "由课程每日简纲和下次备课记录生成。以下是计划，尚未上课、未开始计时。", "",
              "## 计划依据", "", (next_day["date"] + "：" + next_day["focus"] + "；" + next_day.get("outcome", "成果待细化")) if next_day else "每日简纲待规划；开课前先核对课程期限和当日时间。", "",
              "## 接续", "", session.get("connection", "开课时确定"), "", "## 目标", ""]
     lines += ["- " + value for value in session.get("objectives", [])]
@@ -228,8 +248,17 @@ def outline_markdown(course, progress):
     connections = connections if isinstance(connections, list) else []
     lines += ["| " + " | ".join(cell(connection.get(key)) for key in ("prior_knowledge", "similarities", "limits")) + " |"
               for connection in connections if isinstance(connection, dict)] or ["| 暂无登记的可靠关联 | 未确认 | 未确认 |"]
-    lines += ["", "## 分段安排", "", "| 环节 | 计划 | 实际结果 |", "|---|---|---|"]
-    lines += [f"| {row['stage']} | {row['plan'].replace('|', '／')} | 尚未执行 |" for row in session.get("segments", [])]
+    lines += ["", "## 分段安排", ""]
+    units = next_day.get("units") if next_day else None
+    if units:
+        lines += ["| 活动 | 单元 | 估时（分钟） | 学习成果或用途 | 转出条件 | 依据 |", "|---|---|---:|---|---|---|"]
+        for unit in units:
+            columns = (UNIT_KINDS[unit["kind"]], unit["title"], unit["minutes"], unit["goal"],
+                       unit.get("stop_when", "—"), unit.get("source", "—"))
+            lines.append("| " + " | ".join(cell(value) for value in columns) + " |")
+    else:
+        lines += ["| 环节 | 计划 | 实际结果 |", "|---|---|---|"]
+        lines += [f"| {row['stage']} | {row['plan'].replace('|', '／')} | 尚未执行 |" for row in session.get("segments", [])]
     lines += ["", "## 验收与顺延", ""]
     lines += ["- " + value for value in session.get("acceptance", [])]
     schedule = review_schedule(course, progress)
@@ -326,7 +355,7 @@ def plan_page(course, progress, catalogue):
     content += '<h2 id="stages">阶段目标</h2>' + table(["阶段", "计划时间窗", "完成标准", "当前安排"], [[esc(s["title"]), esc(planned_window(s)), esc(s["goal"]), esc(s["status"])] for s in course.get("stages", [])])
     upcoming = [day for day in sorted(course.get("daily_plan", []), key=lambda item: item["date"]) if day["date"] >= current_time(course["timezone"]).date().isoformat()][:14]
     content += '<h2 id="daily">近期每日简纲</h2>'
-    content += table(["日期", "分钟", "主线", "当日成果"], [[esc(day["date"]), esc(day.get("minutes", "待确认")), esc(day.get("focus", "待细化")), esc(day.get("outcome", "待细化"))] for day in upcoming]) if upcoming else '<p>尚未排出每日简纲。</p>'
+    content += table(["日期", "分钟", "主线", "当日成果"], [[esc(day["date"]), esc(day.get("minutes", "待确认")), plan_focus_html(day), esc(day.get("outcome", "待细化"))] for day in upcoming]) if upcoming else '<p>尚未排出每日简纲。</p>'
     content += '<p>' + link("schedule.html", "查看完整每日计划") + '</p>'
     content += '<h2 id="imports">用户解析结果</h2><p>自行解析 PDF 后，把工具导出的完整文件夹放入对应目录，保留正文及图片、表格素材的相对层级，无需统一改名或填写元数据。放好后告诉 Agent“解析结果放好了”，Agent 会读取并建立章节索引，后续按小纲读取。</p>'
     imports = []
@@ -377,7 +406,7 @@ def schedule_page(course, progress):
         content += '<p class="meta">' + esc(planning["deadline_basis"]) + '</p>'
     content += '<h2>逐日简纲</h2>'
     planned = sorted(course.get("daily_plan", []), key=lambda item: item["date"])
-    rows = [[esc(day["date"]), esc(day.get("minutes", "待确认")), esc(day.get("module_id") or ("综合训练" if day.get("minutes", 0) else "休息／缓冲")), esc(day.get("focus", "待细化")), esc(day.get("outcome", "待细化")), esc("有学习记录" if day["date"] in days else "计划，尚无学习记录")] for day in planned]
+    rows = [[esc(day["date"]), esc(day.get("minutes", "待确认")), esc(day.get("module_id") or ("综合训练" if day.get("minutes", 0) else "休息／缓冲")), plan_focus_html(day), esc(day.get("outcome", "待细化")), esc("有学习记录" if day["date"] in days else "计划，尚无学习记录")] for day in planned]
     content += table(["日期", "计划分钟", "模块", "简纲", "当日成果", "实际记录"], rows) if rows else '<p>尚未排出每日简纲。</p>'
     return page("每日学习计划", course["title"], content, [("index.html", "返回进度首页"), ("plan.html", "阶段与课程路线")], footer="每日简纲是计划，不表示已经学习；变更目标或时间后更新版本和剩余安排。")
 

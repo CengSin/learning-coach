@@ -6,6 +6,15 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
+UNIT_KINDS = {
+    "new": "新授",
+    "practice": "应用练习",
+    "review": "复查",
+    "assessment": "阶段验收",
+    "reserve": "机动与衔接",
+}
+
+
 def read_json(root, relative, default=None):
     path = project_path(root, relative)
     if not path.exists() and default is not None:

@@ -25,6 +25,13 @@
 
 `time_policy.end_mode` 可选 `windows`（默认，按提前窗口收束）或 `deadline`（截止前持续教学，到点收尾）。开场保存本场 `session.end_mode` 与 `closing_windows` 快照；deadline 的本场窗口均为0，不读取课程的提前窗口。旧场次缺模式时沿用原窗口，不因后来课程配置变化改写历史；本场覆盖只在 start 时用 `--end-mode`，不自动迁移真实课程。
 
+### 近期每日简纲的学习单元
+
+- `course.daily_plan[].units` 可选。用已排序的数组保存 `kind`、`title`、`minutes`、`goal`、`stop_when`，可加 `source` 标注资料或旧证据。`kind` 取 `new`（新授）、`practice`（应用练习）、`review`（复查）、`assessment`（阶段验收）或 `reserve`（机动与衔接）。`reserve` 用 `goal` 说明用途，可省 `stop_when`。
+- 明确排出整日各段的估时，合计等于 `daily_plan[].minutes`。新授的 `knowledge_id` 对应细到该教学成果的稳定 ID，未来实际记账也使用同一 ID。每个目标只排一次新授，发现已覆盖便更新剩余日程。可填写 `topic_id` 对应深度额度；跨主题应用或阶段验收可按活动整体排时间。
+- 有 `next_session.planned_date` 时按此日期匹配每日简纲。有结构化单元时，`schedule.html` 和下次小纲读取同一份 `units`；`next_session` 补充教学资料、题目、关键事实和照常使用的深度额度。`depth_plan.overhead_minutes` 表示衔接、收尾等非主题耗时。课程原有的简纲和 `next_session.segments` 仍可用于未启用单元的日期。
+- 校验核对单元时间、目标和新授 ID。若未来新授的同一知识点已有更早的讲解或独立作答、保持、迁移证据，会提示对照原记录更新计划。
+
 ### 教学校验的兼容扩展
 
 字段和资格详见 [accuracy.md](accuracy.md)，保留现有 schema_version，采用可缺省的新增字段：

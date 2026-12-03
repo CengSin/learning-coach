@@ -20,7 +20,7 @@ from knowledge import (HISTORY_NOTICE, accuracy_report, assessment_state, indepe
                        knowledge_view, mastery_basis, migrate_knowledge, pending_facts, validate_knowledge)
 from render import heatmap, initialize, render_outputs, review_schedule, snapshot_period
 from session_clock import archive_finished, check_daily_budget, elapsed, snapshot, transition
-from validate import validate, validate_course_plan
+from validate import planned_coverage_warnings, validate, validate_course_plan
 
 
 POLICY = {"stop_concepts_before_end_minutes": 10, "stop_questions_before_end_minutes": 5, "notice_elapsed_minutes": [20, 40]}
@@ -49,6 +49,53 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("每日计划", output["index.html"])
             course["daily_plan"].pop(1)
             self.assertIn("每日简纲没有覆盖生效日至截止日的每一天", validate_course_plan(course))
+
+    def test_planned_units_show_the_prepared_date_and_check_session_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            initialize(root, "测试课程", "完成两次入门课", "Asia/Shanghai")
+            course = read_json(root, "data/course.json")
+            course["planning"] = {"status": "active", "effective_date": "2026-10-16",
+                                  "deadline_date": "2026-10-17", "deadline_basis": "用户选定"}
+            window = {"planned_start": "2026-10-16", "planned_end": "2026-10-17"}
+            course["stages"] = [{"title": "入门", "goal": "能完成查询", "status": "进行中", **window}]
+            course["modules"] = [{"id": "M1", "title": "基础", "status": "进行中", **window}]
+            unit = {"kind": "new", "knowledge_id": "query-route", "title": "定位记录", "minutes": 15,
+                    "goal": "给定输入写出定位路径", "stop_when": "能说明候选范围如何缩小"}
+            course["daily_plan"] = [
+                {"date": "2026-10-16", "minutes": 20, "focus": "前一场", "outcome": "完成前置"},
+                {"date": "2026-10-17", "minutes": 20, "focus": "下一场", "outcome": "完成查询",
+                 "units": [unit, {"kind": "reserve", "title": "收尾", "minutes": 5, "goal": "连接后续"}]},
+            ]
+            progress = read_json(root, "data/progress.json")
+            progress["next_session"]["planned_date"] = "2026-10-17"
+            write_json(root, "data/course.json", course)
+            write_json(root, "data/progress.json", progress)
+            self.assertEqual(validate_course_plan(course), [])
+            with patch("render.current_time", return_value=START):
+                outputs = render_outputs(root)
+            self.assertIn("定位记录 | 15", outputs["records/下次学习小纲.md"])
+            self.assertNotIn("前一场", outputs["records/下次学习小纲.md"])
+            self.assertIn("15 分钟 · 新授 · 定位记录", outputs["schedule.html"])
+            self.assertIn("15 分钟 · 新授 · 定位记录", outputs["plan.html"])
+            course["daily_plan"][0]["units"] = [dict(unit)]
+            errors = validate_course_plan(course)
+            self.assertTrue(any("估时合计" in error for error in errors))
+            self.assertTrue(any("新授目标重复" in error for error in errors))
+
+    def test_earlier_coverage_warns_about_future_new_unit_only(self):
+        unit = {"kind": "new", "knowledge_id": "query-route"}
+        course = {"daily_plan": [
+            {"date": "2026-10-16", "units": [unit]},
+            {"date": "2026-10-17", "units": [unit, dict(unit, kind="review"), dict(unit, knowledge_id="query-result")]},
+        ]}
+        progress = {"knowledge": [
+            {"id": "query-route", "evidence_history": [{"date": "2026-10-16", "dimension": "讲解", "status": "已讲解"}]},
+            {"id": "query-result", "evidence_history": [{"date": "2026-10-16", "dimension": "作答", "status": "未通过"}]},
+        ]}
+        warnings = planned_coverage_warnings(course, progress, START.date())
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("2026-10-17 新授 query-route", warnings[0])
 
     def started(self, minutes=60):
         return transition({"status": "idle"}, "start", POLICY, START, minutes=minutes)
